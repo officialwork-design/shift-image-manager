@@ -15,6 +15,8 @@
  * - 店舗別キャスト画像フォルダ（StoreImageService。DRIVE_KABUKI/AKIBA_CAST_FOLDER_ID）のファイルも候補にする（castId = drive:<fileId>）。
  *   候補: 出勤先店舗のフォルダ ＋ この画面で登録したキャスト → 既存の画像フォルダ（出勤先店舗のフォルダが未設定の店舗だけ）。
  *   他店舗のフォルダの写真は候補にしない（保存・写真取得の検証も同じ）。
+ * - 店舗の準備中画像（StoreImageService.findPreparing。castId = prep:<fileId>）: 名前に合う写真が無い人に画面で選んで使う。
+ *   名前は問わない（どのキャストにも使える）。出勤先店舗の準備中画像だけ（他店舗の準備中画像は保存させない）。
  *   同じ名前に候補が2つ以上あれば画面で選ぶ（名前だけで写真を決めない）。
  */
 const MANUAL_SHIFT_HEADERS = ['store', 'date', 'sortOrder', 'castName', 'castId', 'imageFileId',
@@ -46,7 +48,7 @@ const ManualShiftService = {
     const rows = current.rows.map(r => Object.assign({ sortOrder: r.sortOrder, castName: r.castName, castId: r.castId, imageFileId: r.imageFileId },
       { photo: this.resolvePhoto_(r.castId, r.castName, src) }));
     return { store: target.store, date: target.date, revision: current.revision, updatedAt: current.updatedAt, rows,
-      folderWarning: this.warningOf_(src), storeFolderConfigured: src.store.configured };
+      folderWarning: this.warningOf_(src), storeFolderConfigured: src.store.configured, preparingImage: this.preparingView_(src) };
   },
 
   // ===== 手動シフトの保存 =====
@@ -126,7 +128,7 @@ const ManualShiftService = {
       return { name, candidates: name ? this.candidatesFor_(name, src) : [] };
     });
     return { store: s, results, folderWarning: this.warningOf_(src), storeFolderConfigured: src.store.configured,
-      storeImageCount: src.store.files.length };
+      storeImageCount: src.store.files.length, preparingImage: this.preparingView_(src) };
   },
 
   // ===== 画像生成用の写真（data URL）。登録済みの写真ファイルだけ返す =====
@@ -141,6 +143,8 @@ const ManualShiftService = {
     src.registry.forEach(e => { if (e.imageFileId) known[e.imageFileId] = true; });
     src.folder.files.forEach(f => { if (this.folderFileAllowed_(f.fileId, src)) known[f.fileId] = true; });   // 共通フォルダ（他店舗のフォルダ分は除く）
     if (src.lookup) src.lookup.allFiles().forEach(f => { known[f.fileId] = true; });   // 出勤先店舗のフォルダだけ
+    const prep = this.preparingOf_(src);
+    if (prep) known[prep.fileId] = true;   // 出勤先店舗の準備中画像
     const photos = {};
     const failed = [];
     ids.forEach(id => {
@@ -275,9 +279,10 @@ const ManualShiftService = {
   readFolderImages_() {
     try {
       const data = ImageService.getDriveImagesCached();
-      return { files: Array.isArray(data.imageFiles) ? data.imageFiles : [], imageMap: data.imageMap || {}, warning: '' };
+      return { files: Array.isArray(data.imageFiles) ? data.imageFiles : [], imageMap: data.imageMap || {},
+        preparingFiles: Array.isArray(data.preparingFiles) ? data.preparingFiles : [], warning: '' };
     } catch (err) {
-      return { files: [], imageMap: {}, warning: '画像フォルダを読み込めませんでした: ' + Utils.errorMessage(err) };
+      return { files: [], imageMap: {}, preparingFiles: [], warning: '画像フォルダを読み込めませんでした: ' + Utils.errorMessage(err) };
     }
   },
 
@@ -303,6 +308,21 @@ const ManualShiftService = {
     return !(src.lookup && src.lookup.excludesFileId(fileId));
   },
 
+  // 出勤先店舗の準備中画像（無ければ null）。出勤先店舗のフォルダ → 共通画像フォルダ（他店舗のフォルダ分は除く）
+  preparingOf_(src) {
+    if (!src.lookup) return null;
+    if (src.preparing === undefined) {
+      src.preparing = StoreImageService.findPreparing(src.storeName, src.store,
+        (src.folder.preparingFiles || []).concat(src.folder.files || []), id => this.folderFileAllowed_(id, src));
+    }
+    return src.preparing;
+  },
+
+  preparingView_(src) {
+    const p = this.preparingOf_(src);
+    return p ? { castId: 'prep:' + p.fileId, castName: p.name, imageFileId: p.fileId, revision: 0, source: 'preparing', fileName: p.name } : null;
+  },
+
   storeCandidate_(f, store) {
     return { castId: 'drive:' + f.fileId, castName: f.name, imageFileId: f.fileId, revision: 0, source: 'store', fileName: f.name, photoStore: store };
   },
@@ -323,6 +343,10 @@ const ManualShiftService = {
   },
 
   findCandidateById_(castId, src) {
+    if (castId.indexOf('prep:') === 0) {
+      const prep = this.preparingOf_(src);
+      return prep && prep.fileId === castId.slice(5) ? { castId, imageFileId: prep.fileId, source: 'preparing' } : null;
+    }
     if (castId.indexOf('drive:') === 0) {
       const fileId = castId.slice(6);
       const photoStore = src.lookup ? src.lookup.storeOf(fileId) : '';
@@ -339,6 +363,7 @@ const ManualShiftService = {
   candidateMatchesName_(cand, castName, src) {
     // 店舗フォルダの写真は「今その名前で検索したときの候補」に含まれること（他店舗の写真は保存させない）
     if (cand.source === 'store') return this.candidatesFor_(castName, src).some(c => c.source === 'store' && c.imageFileId === cand.imageFileId);
+    if (cand.source === 'preparing') return true;   // 準備中画像は名前を問わない
     if (cand.source === 'folder') return ImageService.findImageIdForCast(src.folder.imageMap, castName) === cand.imageFileId;
     return cand.nameKey === this.nameKey_(castName);
   },

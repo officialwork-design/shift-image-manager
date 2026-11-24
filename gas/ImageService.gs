@@ -1,4 +1,4 @@
-const IMAGE_CACHE_KEY = 'SHIFT_IMAGE_MAP_V5';
+const IMAGE_CACHE_KEY = 'SHIFT_IMAGE_MAP_V6';   // V6: preparingFiles（「準備中」で始まる画像の一覧）を追加
 const IMAGE_FOLDER_MAX_DEPTH = 5;
 const IMAGE_CACHE_MAX_BYTES = 95 * 1024;
 
@@ -128,7 +128,7 @@ const ImageService = {
     const config = ConfigService.getConfig();
     const folderIds = this.getImageFolderIds_(config);
     const imageMap = {};
-    const state = { preparingImageId: '', imageFiles: [], imageFileIds: {} };
+    const state = { preparingImageId: '', imageFiles: [], imageFileIds: {}, preparingFiles: [] };
     const folderErrors = [];
     const rootErrors = [];
     const seenFolders = {};
@@ -153,6 +153,7 @@ const ImageService = {
       imageMap,
       preparingImageId: state.preparingImageId,
       imageFiles: state.imageFiles,
+      preparingFiles: state.preparingFiles,
       folderIds,
       folderErrors,
       folderCount: stats.folderCount,
@@ -192,6 +193,10 @@ const ImageService = {
     const fileId = file.getId();
     const baseName = Utils.stripExtension(file.getName()).trim();
     const keys = this.getImageNameKeys_(baseName);
+    // 「準備中」で始まる画像（準備中秋葉店 など）は店舗の準備中画像の候補として別に記録（従来の扱いは変えない）
+    if (this.normalizeImageKey_(baseName).indexOf('準備中') === 0 && !state.preparingFiles.some(f => f.fileId === fileId)) {
+      state.preparingFiles.push({ fileId, name: baseName });
+    }
     if (keys.indexOf('準備中') !== -1) {
       if (!state.preparingImageId) state.preparingImageId = fileId;
       return;

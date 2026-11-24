@@ -37,13 +37,14 @@ const PHOTO = {
   IMG_PREP: makePng(300, 400, color([150, 150, 150])), IMG_RUN: makePng(300, 400, color(RUN)), IMG_MUGI: makePng(500, 500, color([120, 60, 200])),
   // 店舗別フォルダ（歌舞伎・秋葉原）のカード画像
   K_CHOCO: makePng(300, 400, color(CHOCO)), K_SUZU: makePng(400, 300, color(SUZU)), K_RUN: makePng(300, 400, color(RUN)),
-  A_SEI: makePng(300, 400, color(SEI))
+  A_SEI: makePng(300, 400, color(SEI)), A_PREP: makePng(300, 400, color([200, 200, 60]))
 };
+const PREP_A = [200, 200, 60];
 const K_FOLDER = 'E2E_KABUKI_CAST_FOLDER_000000';
 const A_FOLDER = 'E2E_AKIBA_CAST_FOLDER_0000000';
 const STORE_FOLDERS = {
   [K_FOLDER]: { files: [{ id: 'K_CHOCO', name: 'ちょこ.png' }, { id: 'K_SUZU', name: 'すず.png' }, { id: 'K_RUN', name: 'るん.png' }] },
-  [A_FOLDER]: { files: [{ id: 'A_SEI', name: 'せい.png' }] }
+  [A_FOLDER]: { files: [{ id: 'A_SEI', name: 'せい.png' }, { id: 'A_PREP', name: '準備中秋葉店.png' }] }
 };
 
 function newHarness() {
@@ -341,10 +342,17 @@ test('E2E 手動モード: 店舗ボタン・店舗別背景・手入力・保�
       assert.match(await page.textContent('#manualList .manual-row:nth-child(1)'), /写真あり（店舗フォルダ）/);
       assert.match(await page.textContent('#manualList .manual-row:nth-child(2)'), /写真未登録/);
       assert.doesNotMatch(await page.textContent('#manualList'), /歌舞伎の店舗フォルダ/);
+      // 写真未登録の行は「準備中画像を使う（準備中秋葉店）」で秋葉原の準備中画像を選べる
+      assert.match(await page.textContent('#manualList .manual-row:nth-child(2)'), /準備中画像を使う（準備中秋葉店）/);
+      assert.equal(await page.isVisible('#manualList .manual-row:nth-child(1) [data-act="use-preparing"]'), false, '写真がある行には出さない');
+      await page.click('#manualList .manual-row:nth-child(2) [data-act="use-preparing"]'); await waitIdle(page);
+      await page.waitForFunction(() => ManualMode.state.rows[1] && !!ManualMode.state.photoCache[ManualMode.state.rows[1].imageFileId]);
+      assert.deepEqual(await statuses(page), ['registered', 'registered']);
+      assert.match(await page.textContent('#manualList .manual-row:nth-child(2)'), /準備中画像/);
       const c = await generate(page);
       assert.equal(c.disabled, false, c.errors);
       assert.deepEqual(await cellCenter(page, 2, 0), SEI);
-      assert.notDeepEqual(await cellCenter(page, 2, 1), CHOCO, '歌舞伎の写真では生成しない');
+      assert.deepEqual(await cellCenter(page, 2, 1), PREP_A, '準備中画像で生成（歌舞伎の写真ではない）');
       assert.deepEqual(await pixel(page, 5, 5), [210, 240, 255], '秋葉原の背景');
       const date = await page.evaluate(() => ManualMode.state.date);
       const [download] = await Promise.all([page.waitForEvent('download'), page.click('#pngSaveButton')]);

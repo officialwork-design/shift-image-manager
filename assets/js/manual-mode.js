@@ -71,7 +71,7 @@
      *  - castId が候補に無い（名前を変えた・登録が消えた）→ castId を外して下の規則
      *  - 候補 1 件 → 自動で紐付け / 2 件以上 → ambiguous（選ぶまで写真を使わない）/ 0 件 → missing
      */
-    applyCandidates(row, candidates) {
+    applyCandidates(row, candidates, preparing) {
       const list = Array.isArray(candidates) ? candidates : [];
       const next = Object.assign({}, row, { candidates: list });
       let linked = next.castId ? list.find(c => c.castId === next.castId) : null;
@@ -80,7 +80,19 @@
         return Object.assign(next, { castId: linked.castId, imageFileId: linked.imageFileId || '', castRevision: linked.revision || 0,
           photoSource: linked.source || '', status: linked.imageFileId ? 'registered' : 'missing' });
       }
+      // 名前に合う写真が無く、店舗の準備中画像を選んでいる行はそのまま（写真が見つかればそちらを優先）
+      if (!list.length && preparing && next.castId && next.castId === preparing.castId) return this.selectPreparing(next, preparing);
       return Object.assign(next, { castId: '', imageFileId: '', castRevision: 0, photoSource: '', status: list.length > 1 ? 'ambiguous' : 'missing' });
+    },
+
+    // 店舗の準備中画像を使う（名前に合う写真が無い行だけ）。preparing = { castId: 'prep:<fileId>', imageFileId }
+    selectPreparing(row, preparing) {
+      if (!preparing || !preparing.imageFileId) return Object.assign({}, row);
+      return Object.assign({}, row, { castId: preparing.castId, imageFileId: preparing.imageFileId, castRevision: 0, photoSource: 'preparing', status: 'registered' });
+    },
+
+    clearPreparing(row) {
+      return Object.assign({}, row, { castId: '', imageFileId: '', castRevision: 0, photoSource: '', status: (row.candidates || []).length > 1 ? 'ambiguous' : 'missing' });
     },
 
     selectCandidate(row, castId) {
@@ -144,6 +156,7 @@ const ManualMode = (() => {
     rows: [],
     savedSignature: S.signature([]),
     photoCache: {},          // fileId → data URL
+    preparingImage: null,    // 店舗の準備中画像 { castId: 'prep:<fileId>', imageFileId, castName }（無ければ null）
     photoTarget: null,       // 写真登録の対象行 key
     lookupSeq: 0,
     lookupOwner: {},         // 行 key → その行を最後に検索した世代
@@ -194,7 +207,7 @@ const ManualMode = (() => {
   }
 
   function reset() {
-    Object.assign(m, { store: '', revision: 0, loaded: false, rows: [], savedSignature: S.signature([]), photoCache: {}, photoTarget: null, busy: false, lookupOwner: {} });
+    Object.assign(m, { store: '', revision: 0, loaded: false, rows: [], savedSignature: S.signature([]), photoCache: {}, photoTarget: null, busy: false, lookupOwner: {}, preparingImage: null });
     m.lookupSeq += 1;
     renderStoreButtons();
     render();
@@ -255,6 +268,7 @@ const ManualMode = (() => {
 
   function applySaved(data) {
     m.folderWarning = data.folderWarning || '';
+    m.preparingImage = data.preparingImage || null;
     m.revision = data.revision || 0;
     m.rows = S.fromServer(data.rows);
     m.savedSignature = S.signature(m.rows);
@@ -316,9 +330,10 @@ const ManualMode = (() => {
       const res = await Api.manual.lookup(names, store, !!refresh);
       if (stale()) return;
       m.folderWarning = res.folderWarning || '';
+      m.preparingImage = res.preparingImage || null;
       const byName = {};
       res.results.forEach(item => { byName[item.name] = item.candidates; });
-      m.rows = m.rows.map(r => (mine(r) ? S.applyCandidates(r, byName[S.cleanName(r.castName)] || []) : r));
+      m.rows = m.rows.map(r => (mine(r) ? S.applyCandidates(r, byName[S.cleanName(r.castName)] || [], m.preparingImage) : r));
       m.rows.forEach(r => { if (mine(r)) delete m.lookupOwner[r.key]; });
       const failed = await loadThumbnails();
       if (m.store !== store || m.date !== date) return;
@@ -385,6 +400,15 @@ const ManualMode = (() => {
     if (act === 'up' || act === 'down') m.rows = S.move(m.rows, index, act === 'up' ? -1 : 1);
     else if (act === 'remove') m.rows = S.remove(m.rows, index);
     else if (act === 'photo') { openPhotoPicker(m.rows[index].key); return; }
+    else if (act === 'use-preparing') {
+      m.rows[index] = S.selectPreparing(m.rows[index], m.preparingImage);
+      clearGeneratedIfStale(true);
+      render();
+      loadThumbnails().then(failed => { m.rows = S.markPhotoFailures(m.rows, failed); render(); })
+        .catch(err => { if (!handleAuthErrorIfAny(err)) showAlert('準備中画像を取得できませんでした: ' + manualErrorMessage(err), 'warning'); });
+      return;
+    }
+    else if (act === 'clear-preparing') m.rows[index] = S.clearPreparing(m.rows[index]);
     clearGeneratedIfStale(true);
     render();
   }
@@ -549,7 +573,8 @@ const ManualMode = (() => {
   // ===== 描画 =====
   function statusBadge(r) {
     switch (r.status) {
-      case 'registered': return r.photoSource === 'store' ? '<span class="badge text-bg-success">写真あり（店舗フォルダ）</span>'
+      case 'registered': if (r.photoSource === 'preparing' || r.castId.indexOf('prep:') === 0) return '<span class="badge text-bg-warning">準備中画像</span>';
+        return r.photoSource === 'store' ? '<span class="badge text-bg-success">写真あり（店舗フォルダ）</span>'
         : r.castId.indexOf('drive:') === 0 ? '<span class="badge text-bg-success">写真あり（画像フォルダ）</span>' : '<span class="badge text-bg-success">写真あり（登録写真）</span>';
       case 'ambiguous': return '<span class="badge text-bg-warning">同名あり・写真を選択</span>';
       case 'checking': return '<span class="badge text-bg-light border">写真を取得中…</span>';
@@ -574,6 +599,11 @@ const ManualMode = (() => {
           ${r.candidates.map(c => `<option value="${escapeHtml(c.castId)}" ${c.castId === r.castId ? 'selected' : ''}>${escapeHtml(candidateLabel(c))}</option>`).join('')}
         </select>` : '';
     const canPhoto = r.status !== 'checking' && r.castId.indexOf('drive:') !== 0;
+    const isPrep = r.castId.indexOf('prep:') === 0;
+    // 名前に合う写真が無い行: 店舗の準備中画像（準備中秋葉店 など）を選べる
+    const canPrep = !isPrep && m.preparingImage && (r.status === 'missing' || r.status === 'photo_error');
+    const prepBtn = canPrep ? `<button type="button" class="btn btn-outline-warning btn-sm py-0 ms-1" data-act="use-preparing">準備中画像を使う（${escapeHtml(m.preparingImage.castName || '準備中')}）</button>`
+      : isPrep ? '<button type="button" class="btn btn-link btn-sm p-0 ms-1" data-act="clear-preparing">準備中画像をやめる</button>' : '';
     const photoLabel = r.castId && r.castId.indexOf('c_') === 0 ? '写真を差し替え' : '写真を登録';
     return `
       <div class="manual-row" data-key="${escapeHtml(r.key)}">
@@ -583,7 +613,7 @@ const ManualMode = (() => {
           <input class="form-control form-control-sm js-manual-name" list="castNameOptions" maxlength="${S.MAX_NAME_LENGTH}" autocomplete="off"
             value="${escapeHtml(r.castName)}" aria-label="${i + 1}人目のキャスト名">
           <div class="mt-1 d-flex flex-wrap gap-1 align-items-center">${statusBadge(r)}
-            ${canPhoto ? `<button type="button" class="btn btn-link btn-sm p-0 ms-1" data-act="photo">${photoLabel}</button>` : ''}</div>
+            ${canPhoto ? `<button type="button" class="btn btn-link btn-sm p-0 ms-1" data-act="photo">${photoLabel}</button>` : ''}${prepBtn}</div>
           ${select}
         </div>
         <div class="manual-actions btn-group-vertical btn-group-sm">

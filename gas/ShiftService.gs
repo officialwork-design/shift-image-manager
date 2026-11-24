@@ -276,6 +276,8 @@ const ShiftService = {
     if (matched && !(storeFinder && storeFinder.isOtherStoreFile(matched))) return { fileId: matched, source: 'auto' };
     const hit = storeFinder ? storeFinder.find(row.castName) : null;
     if (hit) return { fileId: hit.fileId, source: 'store', photoStore: hit.store };
+    const prep = storeFinder ? storeFinder.preparing(imageData) : null;   // 店舗の準備中画像（準備中秋葉店 など）
+    if (prep) return { fileId: prep.fileId, source: 'preparing' };
     if (imageData && imageData.preparingImageId) return { fileId: imageData.preparingImageId, source: 'preparing' };
     return { fileId: '', source: 'none' };
   },
@@ -287,12 +289,26 @@ const ShiftService = {
    *  - フォルダ未設定・読み込み失敗・設定エラーでも自動取得モードは止めない（その写真が無い扱い）
    *  - フォルダの一覧は最初に必要になったときだけ読む
    *  - isOtherStoreFile(fileId): 共通画像フォルダのファイルが、もう一方の店舗のフォルダにあるか（他店舗の写真を使わないため）
+   *  - preparing(imageData): 出勤先店舗の準備中画像（無ければ null → 従来の共通の「準備中」画像）
    */
   storeImageFinder_(store) {
     let lookup = null;
     let failed = false;
     const getLookup = () => { if (!lookup) lookup = StoreImageService.createLookup(store); return lookup; };
+    let prepMemo;
     return {
+      preparing(imageData) {
+        if (prepMemo !== undefined) return prepMemo;
+        try {
+          const lk = getLookup();
+          const files = ((imageData && imageData.preparingFiles) || []).concat((imageData && imageData.imageFiles) || []);
+          prepMemo = StoreImageService.findPreparing(store, lk.images(lk.store), files, id => !lk.excludesFileId(id));
+        } catch (err) {
+          LogService.error('ShiftService.storeImageFinder', err, { store });
+          prepMemo = null;
+        }
+        return prepMemo;
+      },
       isOtherStoreFile(fileId) {
         if (!fileId) return false;
         try {

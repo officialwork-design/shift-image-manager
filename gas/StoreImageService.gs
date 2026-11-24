@@ -17,9 +17,17 @@
  * - 既存の共通画像フォルダ（DRIVE_IMAGE_FOLDER_ID(S)）の中に店舗フォルダが入っている構成でも他店舗の写真を使わないよう、
  *   共通フォルダの結果から「もう一方の店舗のフォルダにあるファイル」を除く（excludesFileId）。
  *   そのためだけに、もう一方の店舗のフォルダ一覧（キャッシュ）を読む。読めない場合は除外なし（従来どおり）。
+ * - 店舗の準備中画像（findPreparing）: 名前に合う写真が無いキャストに、画面で選んで使う画像。
+ *     KABUKI … 準備中歌舞伎店（準備中歌舞伎 / 準備中KABUKI も可）
+ *     AKIBA  … 準備中秋葉店 / 準備中秋葉原店（準備中秋葉原 / 準備中秋葉 / 準備中AKIBA も可）
+ *   出勤先店舗のフォルダ → 既存の共通画像フォルダ（他店舗のフォルダ分は除く）の順で探す。他店舗の準備中画像は使わない。
  */
 const STORE_CAST_FOLDER_KEYS = { KABUKI: 'DRIVE_KABUKI_CAST_FOLDER_ID', AKIBA: 'DRIVE_AKIBA_CAST_FOLDER_ID' };
-const STORE_IMAGE_CACHE_PREFIX = 'STORE_CAST_IMAGES_V1:';
+const STORE_IMAGE_CACHE_PREFIX = 'STORE_CAST_IMAGES_V2:';   // V2: 準備中画像（preparing）も保存
+const STORE_PREPARING_NAMES = {
+  KABUKI: ['準備中歌舞伎店', '準備中歌舞伎', '準備中KABUKI'],
+  AKIBA: ['準備中秋葉店', '準備中秋葉原店', '準備中秋葉原', '準備中秋葉', '準備中AKIBA']
+};
 const STORE_IMAGE_EXTENSIONS = /\.(png|jpe?g|webp|gif|heic|heif)$/i;
 
 const StoreImageService = {
@@ -53,25 +61,55 @@ const StoreImageService = {
     if (!opts.refresh) {
       const hit = cache.get(cacheKey);
       if (hit) {
-        try { return this.withKeyMap_(Object.assign({ store: s, configured: true, folderId, warning: '' }, JSON.parse(hit))); } catch (err) { /* 読み直す */ }
+        try { return this.withKeyMap_(Object.assign({ store: s, configured: true, folderId, warning: '', preparing: [] }, JSON.parse(hit))); } catch (err) { /* 読み直す */ }
       }
     }
     let scanned;
+    const preparing = [];
     try {
-      scanned = this.scan_(folderId);
+      scanned = this.scan_(folderId, preparing);
     } catch (err) {
       LogService.error('StoreImageService.scan', err, { store: s });
       return { store: s, configured: true, folderId, files: [], keyMap: {}, error: true,
         warning: (s === 'KABUKI' ? '歌舞伎' : '秋葉原') + 'の写真フォルダを読み込めません（共有設定・フォルダIDを確認してください）' };
     }
-    const json = JSON.stringify({ files: scanned });
+    const json = JSON.stringify({ files: scanned, preparing });
     try {
       if (json.length < IMAGE_CACHE_MAX_BYTES) {
         const config = ConfigService.getConfig();
         cache.put(cacheKey, json, Number(config.IMAGE_CACHE_SECONDS || DEFAULT_CONFIG.IMAGE_CACHE_SECONDS));
       }
     } catch (err) { /* キャッシュできなくても続行 */ }
-    return this.withKeyMap_({ store: s, configured: true, folderId, files: scanned, warning: '' });
+    return this.withKeyMap_({ store: s, configured: true, folderId, files: scanned, preparing, warning: '' });
+  },
+
+  // 準備中画像の照合キー（空白・記号・末尾の (1)/コピー/番号を除き、英字は大文字）
+  preparingKey_(name) {
+    const n = ImageService.stripImageMetaSuffix_(ImageService.normalizeImageKey_(String(name || ''))).normalize('NFKC');
+    return n.replace(/[\s\u3000_＿\-‐‑‒–—―・]/g, '').toUpperCase();
+  },
+
+  isPreparingFor_(store, name) {
+    const key = this.preparingKey_(name);
+    return !!key && (STORE_PREPARING_NAMES[store] || []).some(n => this.preparingKey_(n) === key);
+  },
+
+  /**
+   * 店舗の準備中画像 { fileId, name, source: 'store' | 'folder' }（無ければ null）
+   *  storeImages: 出勤先店舗の getImages の結果 / folderFiles: 共通画像フォルダのファイル [{fileId, name}]
+   *  allowFolderFile(fileId): 共通フォルダのファイルを使ってよいか（他店舗のフォルダ分を除く）
+   */
+  findPreparing(store, storeImages, folderFiles, allowFolderFile) {
+    const s = BackgroundService.requireStore_(store);
+    const fromStore = ((storeImages && storeImages.preparing) || []).filter(f => this.isPreparingFor_(s, f.name));
+    if (fromStore.length) return { fileId: fromStore[0].fileId, name: fromStore[0].name, source: 'store' };
+    const seen = {};
+    const fromFolder = (folderFiles || []).filter(f => {
+      if (!f || !f.fileId || seen[f.fileId] || !this.isPreparingFor_(s, f.name)) return false;
+      seen[f.fileId] = true;
+      return !allowFolderFile || allowFolderFile(f.fileId);
+    });
+    return fromFolder.length ? { fileId: fromFolder[0].fileId, name: fromFolder[0].name, source: 'folder' } : null;
   },
 
   // 検索対象: 出勤先店舗のフォルダだけ（他店舗のフォルダは検索しない）
@@ -154,8 +192,8 @@ const StoreImageService = {
     });
   },
 
-  // フォルダ（サブフォルダ5階層まで）の画像ファイル。「準備中」は除外
-  scan_(folderId) {
+  // フォルダ（サブフォルダ5階層まで）の画像ファイル。「準備中」で始まる画像はキャストの写真にせず preparingOut に入れる
+  scan_(folderId, preparingOut) {
     const files = [];
     const seen = {};
     const walk = (folder, depth) => {
@@ -169,7 +207,11 @@ const StoreImageService = {
         const mime = typeof f.getMimeType === 'function' ? String(f.getMimeType() || '') : '';
         if (!STORE_IMAGE_EXTENSIONS.test(name) && mime.indexOf('image/') !== 0) continue;
         const base = Utils.stripExtension(name).trim();
-        if (!base || ImageService.normalizeImageKey_(base).indexOf('準備中') === 0) continue;
+        if (!base) continue;
+        if (ImageService.normalizeImageKey_(base).indexOf('準備中') === 0) {
+          if (preparingOut) preparingOut.push({ fileId: f.getId(), name: base });
+          continue;
+        }
         files.push({ fileId: f.getId(), name: base });
       }
       if (depth >= IMAGE_FOLDER_MAX_DEPTH || typeof folder.getFolders !== 'function') return;
@@ -178,6 +220,7 @@ const StoreImageService = {
     };
     walk(DriveApp.getFolderById(folderId), 0);
     files.sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+    if (preparingOut) preparingOut.sort((a, b) => a.name.localeCompare(b.name, 'ja'));
     return files;
   },
 

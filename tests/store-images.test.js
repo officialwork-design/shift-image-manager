@@ -347,3 +347,68 @@ test('店舗別: 写真ファイルを変更しない（書き込み・移動・
   callPost(h, 'getManualPhotos', { store: 'KABUKI', fileIds: ['A_SEI', 'K_MOMO'] }, EDITOR);
   assert.equal(h.fakeDrive.writes.length, 0);
 });
+
+// ===== 店舗の準備中画像（名前に合う写真が無いとき画面で選ぶ） =====
+const prepEnv = (props, mutate) => {
+  const h = sepEnv(props, f => {
+    f[A_FOLDER].files.push({ id: 'A_PREP', name: '準備中秋葉店.png' });
+    f[K_FOLDER].files.push({ id: 'K_PREP_STORE', name: '準備中歌舞伎店.png' });
+    if (mutate) mutate(f);
+  });
+  ['A_PREP', 'K_PREP_STORE', 'T_PREP_A2', 'T_PREP'].forEach(id => { h.fakeDrive.photos[id] = { mimeType: 'image/png', bytes: png(400, 627) }; });
+  return h;
+};
+
+test('準備中画像: 店舗ごとの準備中画像を返す（秋葉原=準備中秋葉店・歌舞伎=準備中歌舞伎店）・写真の候補には入れない', () => {
+  const h = prepEnv();
+  const a = look(h, 'AKIBA', ['ちょこ', 'せい']);
+  assert.deepEqual(a.data.preparingImage && [a.data.preparingImage.castId, a.data.preparingImage.imageFileId, a.data.preparingImage.source], ['prep:A_PREP', 'A_PREP', 'preparing']);
+  assert.deepEqual(cands(a, 0), [], '名前に合う写真が無い人は候補なし（準備中画像は自動では入れない）');
+  assert.deepEqual(cands(a, 1), ['drive:A_SEI']);
+  const k = look(h, 'KABUKI', ['せい']);
+  assert.equal(k.data.preparingImage.imageFileId, 'K_PREP_STORE', '歌舞伎は歌舞伎の準備中画像（「準備中.png」ではない）');
+  assert.equal(look(h, 'KABUKI', ['準備中秋葉店']).data.results[0].candidates.length, 0);
+  assert.equal(callPost(h, 'getManualShift', { store: 'AKIBA', date: DATE }, EDITOR).data.preparingImage.imageFileId, 'A_PREP');
+});
+
+test('準備中画像: 選んで保存 → 再読み込みで準備中画像・どの名前でも使える・他店舗の準備中画像は保存できない', () => {
+  const h = prepEnv();
+  const save = (store, rows, rev) => callPost(h, 'saveManualShift', { store, date: DATE, expectedRevision: rev || 0, rows }, EDITOR);
+  assert.equal(save('AKIBA', [{ castName: 'ちょこ', castId: 'prep:A_PREP' }, { castName: 'なし子', castId: 'prep:A_PREP' }, { castName: 'せい', castId: 'drive:A_SEI' }]).success, true);
+  const rows = callPost(h, 'getManualShift', { store: 'AKIBA', date: DATE }, EDITOR).data.rows;
+  assert.deepEqual(rows.map(r => [r.castName, r.photo.status, r.photo.imageFileId, r.photo.source]),
+    [['ちょこ', 'registered', 'A_PREP', 'preparing'], ['なし子', 'registered', 'A_PREP', 'preparing'], ['せい', 'registered', 'A_SEI', 'store']]);
+  assert.equal(h.ss.getSheetByName('手動シフト').get(2, 6), 'A_PREP', '画像ID 列');
+  const p = callPost(h, 'getManualPhotos', { store: 'AKIBA', fileIds: ['A_PREP'] }, EDITOR);
+  assert.match(p.data.photos.A_PREP, /^data:image\/png;base64,/);
+  assert.equal(save('KABUKI', [{ castName: 'ちょこ', castId: 'prep:A_PREP' }]).code, 'UNKNOWN_CAST', '秋葉原の準備中画像は歌舞伎で使えない');
+  assert.equal(save('AKIBA', [{ castName: 'ちょこ', castId: 'prep:K_PREP_STORE' }]).code, 'UNKNOWN_CAST');
+  assert.equal(save('AKIBA', [{ castName: 'ちょこ', castId: 'prep:K_PREP' }]).code, 'UNKNOWN_CAST', '「準備中.png」（店舗名なし）は対象外');
+  assert.equal(callPost(h, 'getManualPhotos', { store: 'KABUKI', fileIds: ['A_PREP'] }, EDITOR).data.failed[0].reason, 'NOT_REGISTERED');
+});
+
+test('準備中画像: 店舗フォルダに無ければ共通画像フォルダの「準備中秋葉原店」・名前の表記ゆれ（(1)・空白）も可・他店舗フォルダ分は使わない', () => {
+  const h = sepEnv(null, f => { f[TEST_IMG_FOLDER].files.push({ id: 'T_PREP_A2', name: '準備中 秋葉原店 (1).png' }, { id: 'T_PREP', name: '準備中.png' }); });
+  h.fakeDrive.photos.T_PREP_A2 = { mimeType: 'image/png', bytes: png(400, 627) };
+  const a = look(h, 'AKIBA', ['ちょこ']);
+  assert.equal(a.data.preparingImage.imageFileId, 'T_PREP_A2');
+  assert.equal(look(h, 'KABUKI', ['ちょこ']).data.preparingImage, null, '歌舞伎の準備中画像が無ければ null（秋葉原用は使わない）');
+  // 共通フォルダの中に秋葉原フォルダがある構成: 歌舞伎では秋葉原フォルダの準備中画像を使わない（名前も違う）
+  const h2 = prepEnv(null, f => { f[TEST_IMG_FOLDER].files.push({ id: 'A_PREP', name: '準備中秋葉店.png' }); });
+  assert.equal(look(h2, 'AKIBA', ['x']).data.preparingImage.imageFileId, 'A_PREP');
+  assert.equal(look(h2, 'KABUKI', ['x']).data.preparingImage.imageFileId, 'K_PREP_STORE');
+});
+
+test('準備中画像: 自動取得は写真の無い人に店舗の準備中画像（無ければ従来の共通「準備中」画像）', () => {
+  const h = prepEnv(null, f => { f[TEST_IMG_FOLDER].files.push({ id: 'T_PREP', name: '準備中.png' }); });
+  const a = autoView(h, 'AKIBA');
+  assert.equal(a.by['なし子'].status, '準備中');
+  assert.match(a.by['なし子'].url, /A_PREP/, '秋葉原の準備中画像');
+  assert.match(a.by['ちょこ'].url, /A_PREP/, '歌舞伎の写真は使わず準備中画像');
+  const cp = castPhotos(h, 'AKIBA');
+  assert.equal(cp.by['なし子'], 'A_PREP');
+  assert.match(cp.data.photos.A_PREP, /^data:image\/png;base64,/);
+  assert.match(autoView(h, 'KABUKI').by['なし子'].url, /K_PREP_STORE/);
+  const h2 = sepEnv(null, f => { f[TEST_IMG_FOLDER].files.push({ id: 'T_PREP', name: '準備中.png' }); });
+  assert.match(autoView(h2, 'AKIBA').by['なし子'].url, /T_PREP/, '店舗の準備中画像が無ければ従来の共通「準備中」画像');
+});

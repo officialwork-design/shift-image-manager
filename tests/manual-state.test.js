@@ -97,3 +97,20 @@ test('店舗別: 候補は出勤先店舗のものだけが届く前提で、候
   const none = S.applyCandidates(Object.assign({}, r), []);
   assert.deepEqual([none.status, none.castId, none.imageFileId], ['missing', '', ''], '他店舗の写真に紐付いていた行も候補が無ければ外す');
 });
+
+test('準備中画像: 写真未登録の行で選ぶ・やめる・再検索しても維持・写真が見つかれば写真を優先', () => {
+  const prep = { castId: 'prep:A_PREP', imageFileId: 'A_PREP', castName: '準備中秋葉店' };
+  const row = S.applyCandidates(S.newRow('ちょこ'), []);
+  assert.equal(row.status, 'missing');
+  const p = S.selectPreparing(row, prep);
+  assert.deepEqual([p.status, p.castId, p.imageFileId, p.photoSource], ['registered', 'prep:A_PREP', 'A_PREP', 'preparing']);
+  assert.deepEqual(S.toPayload([p]), [{ castName: 'ちょこ', castId: 'prep:A_PREP' }]);
+  const again = S.applyCandidates(p, [], prep);
+  assert.deepEqual([again.status, again.castId], ['registered', 'prep:A_PREP'], '再検索しても準備中画像のまま');
+  const found = S.applyCandidates(p, [{ castId: 'drive:A1', castName: 'ちょこ', imageFileId: 'A1', revision: 0, source: 'store' }], prep);
+  assert.deepEqual([found.status, found.castId], ['registered', 'drive:A1'], '写真が見つかれば写真');
+  assert.equal(S.applyCandidates(p, [], null).status, 'missing', '準備中画像が無くなれば写真未登録');
+  const cleared = S.clearPreparing(p);
+  assert.deepEqual([cleared.status, cleared.castId, cleared.imageFileId], ['missing', '', '']);
+  assert.equal(S.summarize([p]).missingCount, 0, '準備中画像を選んだ人は写真なしに数えない');
+});

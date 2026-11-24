@@ -144,7 +144,7 @@ const BackgroundService = {
       .map(row => {
         const resolved = ShiftService.resolveImage_(imageData, row, storeFinder);
         const known = resolved.fileId && (ImageService.isKnownImageFileId(imageData, resolved.fileId) || resolved.source === 'store' ||
-          (resolved.source === 'preparing' && resolved.fileId === imageData.preparingImageId));
+          resolved.source === 'preparing');   // 準備中画像（共通の「準備中」または店舗の準備中画像）
         const fileId = known ? resolved.fileId : '';
         return { recordId: row.recordId, name: row.castName, workTime: row.workTime, fileId, source: fileId ? resolved.source : 'none' };
       });
