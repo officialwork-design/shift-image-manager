@@ -125,7 +125,7 @@ const ConfigService = {
       TIMEZONE: config.TIMEZONE || DEFAULT_CONFIG.TIMEZONE,
       authMode: auth.configured ? auth.mode : '',
       authConfigured: auth.configured,
-      googleClientId: auth.configured ? auth.clientId : ''
+      googleClientId: auth.configured && !auth.public ? auth.clientId : ''
     };
   },
 

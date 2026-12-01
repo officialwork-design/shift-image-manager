@@ -266,3 +266,30 @@ test('API: 更新処理の途中でトークンが失効しても、検証済み
   assert.equal(res.code, 'AUTH_EXPIRED');
   assert.equal(h.gas.ShiftService.getSavedShift('KABUKI', '2026-11-16').revision, 1);
 });
+
+// ---------- ログインなし（AUTH_MODE = public） ----------
+test('ログインなし: AUTH_MODE=public ならトークンなしで全機能（ADMIN 相当）・トークンは無視・GET は従来どおり拒否', () => {
+  const h = setup();
+  h.props.AUTH_MODE = 'public';
+  const anon = { auth: { idToken: '' } };
+  const pc = callGet(h, 'getPublicConfig');
+  assert.equal(pc.data.authMode, 'public');
+  assert.equal(pc.data.authConfigured, true);
+  assert.equal(pc.data.googleClientId, '', 'ログインなしではクライアントIDを返さない');
+  const me = callPost(h, 'whoAmI', {}, anon);
+  assert.deepEqual([me.success, me.data.role, me.data.email], [true, 'ADMIN', 'ログインなし']);
+  assert.equal(callPost(h, 'whoAmI', {}, {}).success, true, 'auth なしでも可');
+  assert.equal(callPost(h, 'whoAmI', {}, { auth: { idToken: 'garbage' } }).data.role, 'ADMIN', '不正なトークンは無視');
+  assert.equal(callPost(h, 'initializeShift', P, anon).success, true, '書き込み（初期化）');
+  const v = callPost(h, 'getSavedShift', P, anon).data;
+  assert.equal(callPost(h, 'saveShift', Object.assign({}, P, { expectedRevision: v.revision, rows: v.editRows }), anon).success, true, '保存');
+  assert.equal(callPost(h, 'resetShiftFromSource', Object.assign({}, P, { expectedRevision: v.revision + 1, confirmation: 'RESET' }), anon).code !== 'FORBIDDEN', true, '管理者向けの操作も可');
+  assert.equal(callPost(h, 'refreshImageCache', {}, anon).success, true);
+  assert.equal(callGet(h, 'getSavedShift').code, 'METHOD_NOT_ALLOWED', 'GET での操作は従来どおり不可');
+  // 元に戻す: AUTH_MODE を google_id_token に戻すとトークン必須
+  h.props.AUTH_MODE = 'google_id_token';
+  assert.equal(callPost(h, 'whoAmI', {}, anon).code, 'AUTH_REQUIRED');
+  assert.equal(callPost(h, 'whoAmI', {}, EDITOR).data.role, 'EDITOR');
+  delete h.props.AUTH_MODE;
+  assert.equal(callPost(h, 'whoAmI', {}, anon).code, 'AUTH_NOT_CONFIGURED', 'AUTH_MODE 削除は従来どおり全拒否（緊急停止）');
+});

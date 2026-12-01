@@ -6,6 +6,7 @@ const state = {
   conflictLatest: null,
   isProcessing: false,
   identity: null,         // サーバーで検証済みの利用者 { sub, email, role }（Phase 1.6）
+  publicMode: false,      // ログインなしの運用（GAS の AUTH_MODE = public）
   authView: 'loading',
   datesLoaded: false
 };
@@ -133,6 +134,14 @@ async function startAuth() {
       return;
     }
     document.getElementById('envBadge').classList.toggle('d-none', config.environment !== 'test');
+    // ログインなしの運用（GAS の AUTH_MODE = public）: Google ログインを使わずにそのまま開始する
+    if (config.authMode === 'public') {
+      state.publicMode = true;
+      Api.setTokenProvider(() => '');
+      await verifySignIn();
+      setStatus('準備完了', 'success');
+      return;
+    }
     if (!config.authConfigured || !config.googleClientId) {
       setAuthView('notConfigured', 'ログイン機能が設定されていません。管理者に連絡してください。');
       return;
@@ -250,7 +259,7 @@ function setAuthView(view, message, details) {
     document.getElementById('userEmail').textContent = state.identity.email;
     document.getElementById('userRole').textContent = state.identity.role;
   }
-  document.getElementById('logoutButton').classList.toggle('d-none', !signedIn && view !== 'forbidden');
+  document.getElementById('logoutButton').classList.toggle('d-none', state.publicMode || (!signedIn && view !== 'forbidden'));
   applyRoleUi();
 }
 

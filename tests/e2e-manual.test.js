@@ -89,7 +89,8 @@ async function openApp(browser, h, log, dialogs) {
     return route.abort();
   });
   await page.goto(APP);
-  await login(page);
+  if (h.props.AUTH_MODE === 'public') await page.waitForFunction(() => state.authView === 'signedIn');   // ログインなし
+  else await login(page);
   await waitIdle(page);
   return page;
 }
@@ -417,6 +418,32 @@ test('E2E 手動モード: 店舗ボタン・店舗別背景・手入力・保�
     });
 
     assert.deepEqual(log.filter(l => l.startsWith('pageerror')), []);
+  } finally {
+    await browser.close();
+  }
+});
+
+test('E2E ログインなし（AUTH_MODE=public）: Google ログインなしで開き、写真表示・保存・生成・PNG ができる', { skip: !hasCdn && 'CDN_DIR がありません' }, async () => {
+  const h = newHarness();
+  h.props.AUTH_MODE = 'public';
+  const browser = await chromium.launch();
+  const log = [];
+  try {
+    const page = await openApp(browser, h, log, []);
+    assert.equal(await page.isHidden('#authPanel'), true, 'ログイン画面を出さない');
+    assert.equal(await page.isHidden('#logoutButton'), true, 'ログアウトボタンを出さない');
+    assert.match(await page.textContent('#userEmail'), /ログインなし/);
+    assert.equal(await page.evaluate(() => !!window.__gis && !!window.__gis.cfg), false, 'Google ログインを初期化しない');
+    await setDate(page, DATE);
+    await addByEnter(page, 'ちょこ');
+    assert.deepEqual(await statuses(page), ['registered']);
+    await page.click('#manualSaveButton'); await waitIdle(page);
+    assert.match(await page.textContent('#manualSaveState'), /保存済み（rev 1）/);
+    const c = await generate(page);
+    assert.equal(c.disabled, false, c.errors);
+    const [download] = await Promise.all([page.waitForEvent('download'), page.click('#pngSaveButton')]);
+    assert.equal(download.suggestedFilename(), `${DATE}_KABUKI.png`);
+    assert.equal(log.filter(l => l.startsWith('pageerror')).length, 0, log.join('\n'));
   } finally {
     await browser.close();
   }

@@ -1027,7 +1027,7 @@ npm run test:e2e         # 実ブラウザ（Playwright）。秋葉原で歌舞�
 
 | キー | 内容 |
 |---|---|
-| `AUTH_MODE` | `google_id_token`（削除すると全 API を拒否＝緊急停止） |
+| `AUTH_MODE` | `public`＝ログインなし（誰でも全機能）／`google_id_token`＝Google ログイン＋許可リスト。削除すると全 API を拒否（緊急停止） |
 | `GOOGLE_OAUTH_CLIENT_ID` | 本番 OAuth クライアント ID（フロントは `getPublicConfig` から取得） |
 | `DRIVE_KABUKI_CAST_FOLDER_ID` / `DRIVE_AKIBA_CAST_FOLDER_ID` | 店舗別キャスト写真フォルダ（読み取りのみ） |
 | `DRIVE_BACKGROUND_FOLDER_ID` / `DRIVE_CAST_PHOTO_FOLDER_ID` | 背景・写真登録の保存先。`setupDriveFolders()` がアプリ用フォルダを作成して設定 |
@@ -1151,3 +1151,14 @@ npm run test:e2e         # 実ブラウザ（Playwright）。秋葉原で歌舞�
 | データ | 変更なし |
 
 ロールバック: GAS をバージョン 43 に戻す（URL 不変）＋ このコミットを `git revert` して push（同時に行う）。
+
+### 2026-12-01 本番公開（ログインなし）
+
+| 項目 | 値 |
+|---|---|
+| 変更 | Script Properties `AUTH_MODE = public` でログインなしの運用に対応。URL を開くだけで誰でも閲覧・保存・写真登録・背景変更・管理者向け操作ができる（利用者は「ログインなし」と記録）。画面は Google ログインを読み込まず、ログアウトボタンも出さない |
+| 設定 | 本番 GAS の `AUTH_MODE` を `google_id_token` → `public` に変更（`GOOGLE_OAUTH_CLIENT_ID`・アクセス権限シートは残す） |
+| フロント | main ＝ このコミット（`?v=20261201-prod6`） |
+| 注意 | URL を知っている人は誰でも保存データの変更・写真の Drive 登録・背景の変更ができる（利用者の判断で採用） |
+
+元に戻す（ログイン必須に戻す）: Script Properties の `AUTH_MODE` を `google_id_token` に戻すだけ（デプロイ・push は不要。即時反映）。緊急停止は `AUTH_MODE` の削除。
